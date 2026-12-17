@@ -1,0 +1,4 @@
+.DS_Store
+.data/
+.claude-plugin/types/
+*.log

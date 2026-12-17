@@ -1,0 +1,28 @@
+{
+  "name": "ask-first",
+  "version": "0.1.0",
+  "description": "Catches vague prompts and asks up to 3 quick questions before Claude guesses.",
+  "author": { "name": "Everyday With AI" },
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "model": {
+      "type": "string",
+      "title": "Model",
+      "description": "The model that writes the questions. Use the newest Haiku.",
+      "default": "claude-haiku-5-5"
+    },
+    "timeoutMs": {
+      "type": "number",
+      "title": "Check time limit (ms)",
+      "description": "If the check takes longer than this, the prompt is sent unchanged.",
+      "default": 3000
+    },
+    "storePrompts": {
+      "type": "boolean",
+      "title": "Store prompt text in the log",
+      "description": "Off by default: the log keeps only the time, mode, gaps and outcome.",
+      "default": false
+    }
+  }
+}
