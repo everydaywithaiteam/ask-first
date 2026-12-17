@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, ModelCompleteRequest, ModelCompleteResult, Register } from 'claude-code'
 
 import type { Held } from '../types'
 import {
@@ -23,7 +23,7 @@ type $ = EngineInterface
 type Mode = 'ask' | 'rewrite' | 'off'
 
 // Change the shape tag when Held's fields change: it ignores what an older version stored.
-const held = atom({ plugin: 'ask-first', key: 'held' } as const, null, { shape: 'held-1' })
+const held = atom({ plugin: 'ask-first', key: 'held' } as const, null, { shape: 'held-2' })
 const passOnce = atom({ plugin: 'ask-first', key: 'passOnce' } as const, false)
 
 const LOG_NAME = 'askfirst-log.jsonl'
@@ -137,6 +137,35 @@ async function lastAssistant($: $): Promise<string> {
   }
 }
 
+/**
+ * One check with a backup: if the model hasn't answered after HEDGE_MS, the same
+ * request goes again and the first answer wins. Normal checks cost one call; only
+ * the rare slow one costs two. Both end by `limit`, so a prompt never waits longer.
+ */
+const HEDGE_MS = 1800
+async function askModel(
+  $: $,
+  req: Omit<ModelCompleteRequest, 'timeoutMs'>,
+  limit: number,
+): Promise<{ result: ModelCompleteResult; ms: number; hedged: boolean }> {
+  const t0 = await $.clock.now()
+  let done = false
+  const first = $.model.complete({ ...req, timeoutMs: limit }).then(result => {
+    done = true
+    return { result, hedged: false }
+  })
+  const backup = $.clock.sleep(HEDGE_MS).then(async () => {
+    const left = limit - ((await $.clock.now()) - t0)
+    if (done || left < 600) return new Promise<never>(() => undefined)
+    const result = await $.model.complete({ ...req, timeoutMs: left })
+    // A failed backup never beats the first call: let the first one decide.
+    if (!result.isAnswered) return new Promise<never>(() => undefined)
+    return { result, hedged: true }
+  }).catch(() => new Promise<never>(() => undefined)) // the backup can never break the check
+  const won = await Promise.race([first, backup])
+  return { ...won, ms: (await $.clock.now()) - t0 }
+}
+
 /** Take the held prompt off hold; false if something else already did. */
 async function claim($: $, job: Held): Promise<boolean> {
   let mine = false
@@ -151,7 +180,7 @@ async function claim($: $, job: Held): Promise<boolean> {
 /** Send the held prompt on, once. `text` is what goes to Claude. */
 async function release($: $, job: Held, outcome: Outcome, text: string, why = '') {
   if (!(await claim($, job))) return // already sent by another press
-  await log($, { mode: job.kind, gaps: job.gaps, outcome, ...(why ? { why } : {}) }, job.original)
+  await log($, { mode: job.kind, gaps: job.gaps, outcome, ms: job.ms, ...(why ? { why } : {}) }, job.original)
   // Not awaited: from inside prompt.submit the turn can't start until we return.
   void $.prompt
     .submit({ text, asUser: true, consent: 'Answered Ask First' })
@@ -325,17 +354,18 @@ export const register: Register = (on, options) => {
     }
     const lastText = await lastAssistant($)
     const left = Math.max(300, cfg.limit - ((await $.clock.now()) - started))
-    const modelStart = await $.clock.now()
-    const result = await $.model.complete({
-      model: cfg.model,
-      system: SYSTEM,
-      prompt: modelPrompt(e.text, mode, verdict.gaps, files, lastText),
-      schema: SCHEMA as unknown as Record<string, unknown>,
-      maxTokens: mode === 'rewrite' ? 450 : 300,
-      timeoutMs: left,
-    })
-    $.ui.log(`Ask First: model ${result.isAnswered ? 'answered' : result.reason} in ${(await $.clock.now()) - modelStart}ms`, { to: 'debug' })
-    const modelMs = (await $.clock.now()) - modelStart
+    const { result, ms: modelMs, hedged } = await askModel(
+      $,
+      {
+        model: cfg.model,
+        system: SYSTEM,
+        prompt: modelPrompt(e.text, mode, verdict.gaps, files, lastText),
+        schema: SCHEMA as unknown as Record<string, unknown>,
+        maxTokens: mode === 'rewrite' ? 450 : 300,
+      },
+      left,
+    )
+    $.ui.log(`Ask First: model ${result.isAnswered ? 'answered' : result.reason} in ${modelMs}ms${hedged ? ' (backup call won)' : ''}`, { to: 'debug' })
     const parsed = result.isAnswered ? parseAnswer(result.text) : null
     if (!parsed) {
       const why = result.isAnswered
@@ -349,7 +379,7 @@ export const register: Register = (on, options) => {
       const detail = result.isAnswered
         ? `unreadable: ${result.text.slice(0, 200)}`
         : `${result.reason}${result.reason === 'api-error' ? ` ${result.status} ${result.error}` : ''}`
-      await log($, { mode, gaps: verdict.gaps, outcome: 'failed', why: detail, ms: (await $.clock.now()) - modelStart }, e.text)
+      await log($, { mode, gaps: verdict.gaps, outcome: 'failed', why: detail, ms: modelMs }, e.text)
       return next(e)
     }
 
@@ -374,6 +404,7 @@ export const register: Register = (on, options) => {
       answers: questions.map(() => null),
       index: 0,
       rewrite,
+      ms: modelMs,
     }))
     return {
       drop:

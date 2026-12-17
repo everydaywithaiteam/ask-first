@@ -55,6 +55,7 @@ function engine(on: any, reply: any = { isAnswered: true, text: MODEL_REPLY }, h
     return { value: undefined }
   })
   on('ui.log', () => ({ value: undefined }))
+  on('clock.sleep', () => ({ value: undefined }))
   on('session.messages', () => ({ value: history }))
   on('fs.list', () => ({ value: [] }))
   on('fs.exists', () => ({ value: false }))

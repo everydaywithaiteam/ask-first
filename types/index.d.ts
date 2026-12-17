@@ -11,6 +11,8 @@ export type Held = {
   answers: (string | null)[]
   index: number
   rewrite: string
+  /** How long the model took to decide, for the log. */
+  ms?: number
 }
 
 declare module 'claude-code' {

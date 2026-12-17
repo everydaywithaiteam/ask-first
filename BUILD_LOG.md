@@ -69,3 +69,9 @@ Each entry: what broke, why, and how it was fixed.
   - Removed the band's text field. Your own answers go in the prompt box, and the band keeps its numbered buttons (and their instant hotkeys once it has focus).
   - If the held text comes back into the box, only what was added counts as the answer.
   - 20 tests pass. Fresh vague prompts are still held in ~1.3s.
+
+### Break 9: test 7 couldn't start: the check timed out live
+- **What broke:** test 7's `make the thumbnail script better` went straight through. The log said `failed · aborted · 3003 ms`: the Haiku call missed the 3-second limit, so the prompt was sent unchanged (correct per the spec, but no questions to press Esc on).
+- **Why:** not a slow session. A hidden `/askfirst speed` command timed the real call three times live: **1411, 1320, 1607 ms**. The misses are occasional slow calls: 2 of the last 6 live checks ran past 3 s, while most took ~1.4 s.
+- **Fix:** a **backup call**. If Haiku hasn't answered after 1.8 s, the mod sends the same request again and the first answer wins. Both calls end by the limit, so a prompt never waits more than ~3 s. A normal check still costs one call. Every held check now logs how long it took, and the debug log says when the backup won.
+- **Caught while fixing:** in the first version a failed backup (its sleep rejecting) failed the whole check even when the first call had answered. The backup can no longer break the check. 20 tests pass, and 5 headless runs were held in 1.3–1.6 s.
