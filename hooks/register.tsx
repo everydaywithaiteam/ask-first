@@ -48,13 +48,19 @@ const NOT_TYPED = new Set([
 // Settings and per-load values. Module variables start over on a reload, which is fine here.
 const cfg = { model: 'claude-haiku-5-5', limit: 3000, storePrompts: false, cwd: '' }
 let dataDir = ''
+// When the model was last called (ms). A warm-up while typing keeps the connection
+// ready for Enter; a cold one made checks miss the 3-second limit (break 10).
+let lastModelAt = 0
+let modeCache: Mode = 'ask'
+const WARM_AFTER_MS = 20_000
 let fileCache: { at: number; files: string[] } | null = null
 
 // ---------- helpers ----------
 
 async function getMode($: $): Promise<Mode> {
   const m = await $.store.get('mode')
-  return MODES.includes(m as Mode) ? (m as Mode) : 'ask'
+  modeCache = MODES.includes(m as Mode) ? (m as Mode) : 'ask'
+  return modeCache
 }
 
 async function logPath($: $): Promise<string> {
@@ -149,6 +155,7 @@ async function askModel(
   limit: number,
 ): Promise<{ result: ModelCompleteResult; ms: number; hedged: boolean }> {
   const t0 = await $.clock.now()
+  lastModelAt = Date.now()
   let done = false
   const first = $.model.complete({ ...req, timeoutMs: limit }).then(result => {
     done = true
@@ -217,6 +224,7 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     cfg.cwd = e.cwd
+    await getMode($)
     await $.command.register({
       name: 'askfirst',
       description: 'Ask First: switch mode (ask, rewrite, off) or show the recap',
@@ -252,6 +260,7 @@ export const register: Register = (on, options) => {
     }
     if (MODES.includes(arg as Mode)) {
       await $.store.set('mode', arg)
+      modeCache = arg as Mode
       const what: Record<Mode, string> = {
         ask: 'vague prompts get up to 3 quick questions.',
         rewrite: 'vague prompts get a suggested rewrite to review.',
@@ -413,6 +422,22 @@ export const register: Register = (on, options) => {
           : 'Ask First is holding this prompt. Answer the question above: type 1-3 or your own words, then Enter.',
     }
   }).catch(($, e, next) => next(e)) // never lose a prompt
+
+  // ---------- warm-up while typing ----------
+
+  on('prompt.edit', ($, e, next) => {
+    const now = Date.now()
+    if (modeCache !== 'off' && now - lastModelAt > WARM_AFTER_MS) {
+      lastModelAt = now
+      // From a timer, so the call isn't tied to this keystroke's dispatch.
+      $.clock.after(0, () => {
+        void $.model
+          .complete({ model: cfg.model, prompt: 'Reply with: ok', maxTokens: 1, timeoutMs: 10_000 })
+          .catch(() => undefined)
+      })
+    }
+    return next(e)
+  })
 
   // ---------- Escape (terminal only: ui.key is a terminal event) ----------
 

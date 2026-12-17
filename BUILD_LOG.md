@@ -75,3 +75,8 @@ Each entry: what broke, why, and how it was fixed.
 - **Why:** not a slow session. A hidden `/askfirst speed` command timed the real call three times live: **1411, 1320, 1607 ms**. The misses are occasional slow calls: 2 of the last 6 live checks ran past 3 s, while most took ~1.4 s.
 - **Fix:** a **backup call**. If Haiku hasn't answered after 1.8 s, the mod sends the same request again and the first answer wins. Both calls end by the limit, so a prompt never waits more than ~3 s. A normal check still costs one call. Every held check now logs how long it took, and the debug log says when the backup won.
 - **Caught while fixing:** in the first version a failed backup (its sleep rejecting) failed the whole check even when the first call had answered. The backup can no longer break the check. 20 tests pass, and 5 headless runs were held in 1.3–1.6 s.
+
+### Break 10: the backup didn't save it: both calls missed 3 s
+- **What broke:** the next live test 7 run went through unchanged again: `failed · aborted · 3000 ms`, with the backup call from break 9 in place.
+- **Why:** if both calls miss, it isn't one unlucky call. Back-to-back calls (`/askfirst speed`) take ~1.4 s, but the first prompt after you've spent a minute reading often misses. Most likely the connection goes cold while you read, and the next call pays for reconnecting.
+- **Fix (needs live proof):** a **warm-up while typing**. On your first keystroke after 20+ seconds without a model call, the mod sends a tiny Haiku call (1 token out) from a timer, so the connection is ready when you press Enter. It's skipped in Off mode. The README's "What this mod can access" must say the mod sees keystrokes for this (it sends nothing you type).
