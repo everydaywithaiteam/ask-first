@@ -39,7 +39,7 @@
   claude plugin install ask-first@everydaywithai
   ```
   or, at the prompt of a session: `/plugin install ask-first --marketplace everydaywithaiteam/ask-first`
-- Not yet checked: test 14, installing from the private repo on a clean setup. The repo doesn't exist yet.
+- **Test 14 passes:** in a clean Claude config folder (no plugins, no marketplaces), the README's two commands added the marketplace from `everydaywithaiteam/ask-first` and installed the mod, enabled. Every file of the downloaded copy is byte-identical to the code that passed the live tests. (That clean setup had no Claude login, so it couldn't run a session itself.) The repo is public, by your choice.
 
 ---
 
