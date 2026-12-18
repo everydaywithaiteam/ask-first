@@ -25,7 +25,7 @@
 - **The band's buttons** take clicks in the Desktop app. In the terminal's normal layout they need focus first (ctrl+x tab), so you answer by typing `1`–`3`, your own words, `s` or `skip all` in the prompt box. That works on both.
 - **`!` prefix:** in the terminal, a leading `!` is Claude Code's shell mode and never reaches the mod, so the skip prefix is `~`. `!` still works where it reaches the mod.
 - The install itself is shared: the Desktop app's Code tab (Claude Code 2.1.347) reads the same `~/.claude/settings.json`, where `ask-first@everydaywithai` is enabled.
-- Not yet checked: tests 1, 3 and 6 by hand in the Desktop app (test 13).
+- Test 13 in the Desktop app: you saw a vague prompt held with its 3 questions (test 1). Tests 3 and 6 there are still to check.
 
 **Install commands**
 - From this folder (done on this Mac):
