@@ -2,7 +2,44 @@
 
 ## Report back
 
-_Filled in when the build is done._
+**Reload a mod after editing it**
+- Installed from this folder (as it is now): edit the files, then type `/reload-plugins` in the session. The terminal and Desktop sessions on this Mac both read straight from `~/Claude/AskFirst_mod`, so there's no reinstall and no version bump.
+- While developing: `claude --plugin-dir ~/Claude/AskFirst_mod` reloads by itself when you save a file.
+
+**How the hold-and-resend step really works**
+- A `prompt.submit` hook can't wait for a person (it has a 10-second budget). So Ask First answers `{ drop: "Ask First is holding this prompt…" }`, keeps the prompt in session state, and draws the questions in the band above the prompt box (`ui.render` on `AbovePrompt`).
+- When you answer by **typing** in the prompt box, that submission *becomes* the prompt: `next({ ...e, text: original + answers })`. There's no second send.
+- When you answer with a **button**, Escape or Skip all, the mod sends it again with `$.prompt.submit({ text, asUser: true, consent })`, then clears the held text out of the box (break 11).
+- If the check fails or takes over 6 s, the hook just calls `next(e)`: the prompt goes through unchanged, with a toast.
+
+**Final file list (12 files in the repo)**
+- The mod (6): `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `hooks/hooks.json`, `hooks/register.tsx`, `hooks/rules.ts`, `types/index.d.ts`
+- Around it (6): `ask-first.test.tsx` (20 tests), `tsconfig.json`, `README.md`, `LICENSE` (MIT), `BUILD_LOG.md`, `.gitignore`
+
+**The first thing that broke, and the second try**
+- `claude plugin validate` refused the module: `$ is passed to "readLog", which is not a function declared at the top of this file`. The helpers were closures inside `register`, and the validator only follows functions declared at the top level.
+- Second try: every helper moved to the top level, and validation passed.
+
+**What works differently in the Desktop app**
+- **Escape** releases a held prompt only in the terminal (`ui.key` is a terminal event). In the Desktop app, use **Skip all**.
+- **The band's buttons** take clicks in the Desktop app. In the terminal's normal layout they need focus first (ctrl+x tab), so you answer by typing `1`–`3`, your own words, `s` or `skip all` in the prompt box. That works on both.
+- **`!` prefix:** in the terminal, a leading `!` is Claude Code's shell mode and never reaches the mod, so the skip prefix is `~`. `!` still works where it reaches the mod.
+- The install itself is shared: the Desktop app's Code tab (Claude Code 2.1.347) reads the same `~/.claude/settings.json`, where `ask-first@everydaywithai` is enabled.
+- Not yet checked: tests 1, 3 and 6 by hand in the Desktop app (test 13).
+
+**Install commands**
+- From this folder (done on this Mac):
+  ```bash
+  claude plugin marketplace add ~/Claude/AskFirst_mod
+  claude plugin install ask-first@everydaywithai
+  ```
+- From GitHub, once the repo exists (also in the README):
+  ```bash
+  claude plugin marketplace add everydaywithaiteam/ask-first
+  claude plugin install ask-first@everydaywithai
+  ```
+  or, at the prompt of a session: `/plugin install ask-first --marketplace everydaywithaiteam/ask-first`
+- Not yet checked: test 14, installing from the private repo on a clean setup. The repo doesn't exist yet.
 
 ---
 
@@ -80,3 +117,23 @@ Each entry: what broke, why, and how it was fixed.
 - **What broke:** the next live test 7 run went through unchanged again: `failed · aborted · 3000 ms`, with the backup call from break 9 in place.
 - **Why:** if both calls miss, it isn't one unlucky call. Back-to-back calls (`/askfirst speed`) take ~1.4 s, but the first prompt after you've spent a minute reading often misses. Most likely the connection goes cold while you read, and the next call pays for reconnecting.
 - **Fix (needs live proof):** a **warm-up while typing**. On your first keystroke after 20+ seconds without a model call, the mod sends a tiny Haiku call (1 token out) from a timer, so the connection is ready when you press Enter. It's skipped in Off mode. The README's "What this mod can access" must say the mod sees keystrokes for this (it sends nothing you type).
+
+### Break 11: the last two live prompts at 8:22 both timed out at 3000 ms
+- **What broke:** with the warm-up from break 10 in place, `make the thumbnail script better` still went through unchanged twice at 8:22 pm: `failed · aborted · 3000 ms`.
+- **Why (two things):**
+  1. **Haiku 5.5 always thinks.** It can't have thinking off, so every check paid for some reasoning first. The call now asks for `effort: 'low'`, which keeps that short.
+  2. **3 seconds was too tight for a real session.** Headless, a check takes ~1.2 s. Later in a live session, with Claude's last reply sent along, first calls took **2.4 s and 2.7 s**, and one backup call took 3.7 s. Those just miss a 3-second limit.
+- **Fix:** `effort: 'low'` on the check and the warm-up, and the time limit is now **6000 ms** (code default and the `timeoutMs` option). You'd rather wait 3 more seconds than get no questions. The backup call still goes at 1.8 s.
+- **Caught while proving it: the held prompt stayed in the box.** After Escape (or Skip all, or a band button), the held text was still in the prompt box, so the next prompt was typed onto its end: Claude received `make the thumbnail script betterfix the srt`. Now, on release, the mod clears the box if it still holds exactly the held prompt (`$.prompt.read` + `$.prompt.fill`).
+- **Two false alarms, for the record:** in one test run, checks "aborted" at ~3000 ms even with the 6000 ms limit. That was my test script pressing Escape 3 s after Enter, which cancels the check. In another, the Mac went to sleep mid-check (macOS power log). The prompt was still sent as typed.
+- **Proof:** a fresh interactive `claude` session (the installed mod, no `--plugin-dir`), 5 vague prompts typed key by key, 90 s idle between them, Escape on each hold:
+
+  | # | Prompt | Held | Check took |
+  |---|---|---|---|
+  | 1 | make the thumbnail script better | yes | 1389 ms |
+  | 2 | fix the srt | yes | 1746 ms |
+  | 3 | clean up the readme | yes | 1944 ms (backup sent at 1.8 s; first call won) |
+  | 4 | improve the intro | yes | 1131 ms |
+  | 5 | make this project nicer | yes | 1538 ms |
+
+  Every Escape sent the prompt exactly as typed. 20 tests pass.
