@@ -1,0 +1,11 @@
+{
+  "name": "everydaywithai",
+  "owner": { "name": "Everyday With AI" },
+  "plugins": [
+    {
+      "name": "ask-first",
+      "source": "./",
+      "description": "Catches vague prompts and asks up to 3 quick questions before Claude guesses."
+    }
+  ]
+}
