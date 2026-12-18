@@ -16,7 +16,7 @@
       "type": "number",
       "title": "Check time limit (ms)",
       "description": "If the check takes longer than this, the prompt is sent unchanged.",
-      "default": 3000
+      "default": 6000
     },
     "storePrompts": {
       "type": "boolean",

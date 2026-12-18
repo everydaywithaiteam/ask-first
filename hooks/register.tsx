@@ -46,10 +46,10 @@ const NOT_TYPED = new Set([
 ])
 
 // Settings and per-load values. Module variables start over on a reload, which is fine here.
-const cfg = { model: 'claude-haiku-5-5', limit: 3000, storePrompts: false, cwd: '' }
+const cfg = { model: 'claude-haiku-5-5', limit: 6000, storePrompts: false, cwd: '' }
 let dataDir = ''
 // When the model was last called (ms). A warm-up while typing keeps the connection
-// ready for Enter; a cold one made checks miss the 3-second limit (break 10).
+// ready for Enter; a cold one made checks miss the old 3-second limit (break 10).
 let lastModelAt = 0
 let modeCache: Mode = 'ask'
 const WARM_AFTER_MS = 20_000
@@ -137,7 +137,7 @@ async function lastAssistant($: $): Promise<string> {
     const rows = await $.session.messages({ last: 6 })
     if ('deny' in rows) return ''
     const reply = [...rows].reverse().find(m => m.role === 'assistant' && m.text.trim() !== '')
-    return reply ? reply.text.trim().slice(-600) : ''
+    return reply ? reply.text.trim().slice(-250) : ''
   } catch {
     return ''
   }
@@ -157,14 +157,17 @@ async function askModel(
   const t0 = await $.clock.now()
   lastModelAt = Date.now()
   let done = false
-  const first = $.model.complete({ ...req, timeoutMs: limit }).then(result => {
+  const first = $.model.complete({ ...req, timeoutMs: limit }).then(async result => {
+    $.ui.log(`Ask First: first call ${result.isAnswered ? 'answered' : result.reason} at ${(await $.clock.now()) - t0}ms (limit ${limit})`, { to: 'debug' })
     done = true
     return { result, hedged: false }
   })
   const backup = $.clock.sleep(HEDGE_MS).then(async () => {
     const left = limit - ((await $.clock.now()) - t0)
     if (done || left < 600) return new Promise<never>(() => undefined)
+    $.ui.log(`Ask First: backup call sent, ${left}ms left`, { to: 'debug' })
     const result = await $.model.complete({ ...req, timeoutMs: left })
+    $.ui.log(`Ask First: backup call ${result.isAnswered ? 'answered' : result.reason} at ${(await $.clock.now()) - t0}ms`, { to: 'debug' })
     // A failed backup never beats the first call: let the first one decide.
     if (!result.isAnswered) return new Promise<never>(() => undefined)
     return { result, hedged: true }
@@ -188,6 +191,14 @@ async function claim($: $, job: Held): Promise<boolean> {
 async function release($: $, job: Held, outcome: Outcome, text: string, why = '') {
   if (!(await claim($, job))) return // already sent by another press
   await log($, { mode: job.kind, gaps: job.gaps, outcome, ms: job.ms, ...(why ? { why } : {}) }, job.original)
+  // The held text comes back into the box after the drop. Clear it, or the next
+  // prompt is typed onto its end (break 11). Only when it's still exactly that text.
+  try {
+    const box = await $.prompt.read()
+    if (box.text.trim() === job.original.trim()) await $.prompt.fill({ text: '' })
+  } catch {
+    // never block the send
+  }
   // Not awaited: from inside prompt.submit the turn can't start until we return.
   void $.prompt
     .submit({ text, asUser: true, consent: 'Answered Ask First' })
@@ -217,7 +228,7 @@ async function skipAll($: $, job: Held, why: string) {
 
 export const register: Register = (on, options) => {
   cfg.model = String(options.model || 'claude-haiku-5-5')
-  cfg.limit = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 3000
+  cfg.limit = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 6000
   cfg.storePrompts = options.storePrompts === true
 
   // ---------- session + command ----------
@@ -242,19 +253,22 @@ export const register: Register = (on, options) => {
     if (arg === 'speed') {
       // Hidden: times the real model call in this session.
       const times: string[] = []
+      const lastText = await lastAssistant($)
+      times.push(`last reply sent along: ${lastText.length} chars`)
       for (const sample of ['make the thumbnail script better', 'fix the srt', 'clean up the readme']) {
         const t0 = await $.clock.now()
         const r = await $.model.complete({
           model: cfg.model,
           system: SYSTEM,
-          prompt: modelPrompt(sample, 'ask', ['goal', 'done'], []),
+          prompt: modelPrompt(sample, 'ask', ['goal', 'done'], [], lastText),
           schema: SCHEMA as unknown as Record<string, unknown>,
+          effort: 'low', // Haiku 5.5 always thinks; low keeps it quick (break 11)
           maxTokens: 300,
           timeoutMs: 15_000,
         })
         const ms = (await $.clock.now()) - t0
         const tokens = r.usage ? `${r.usage.input_tokens} in / ${r.usage.output_tokens} out` : ''
-        times.push(`- ${ms} ms · ${r.isAnswered ? 'answered' : r.reason} · ${tokens}${r.model ? ` · ${r.model}` : ''}`)
+        times.push(`- ${ms} ms · ${r.isAnswered ? 'answered' : r.reason} · ${tokens}${r.model ? ` · ${r.model}` : ''}${r.isAnswered ? ` · ${r.text.slice(0, 80)}` : ''}`)
       }
       return { text: `Ask First speed (${cfg.model}, limit ${cfg.limit} ms):\n${times.join('\n')}`, isTextDisplayOnly: true }
     }
@@ -370,6 +384,7 @@ export const register: Register = (on, options) => {
         system: SYSTEM,
         prompt: modelPrompt(e.text, mode, verdict.gaps, files, lastText),
         schema: SCHEMA as unknown as Record<string, unknown>,
+        effort: 'low', // Haiku 5.5 always thinks; low keeps it quick (break 11)
         maxTokens: mode === 'rewrite' ? 450 : 300,
       },
       left,
@@ -432,7 +447,7 @@ export const register: Register = (on, options) => {
       // From a timer, so the call isn't tied to this keystroke's dispatch.
       $.clock.after(0, () => {
         void $.model
-          .complete({ model: cfg.model, prompt: 'Reply with: ok', maxTokens: 1, timeoutMs: 10_000 })
+          .complete({ model: cfg.model, prompt: 'Reply with: ok', effort: 'low', maxTokens: 1, timeoutMs: 10_000 })
           .catch(() => undefined)
       })
     }
