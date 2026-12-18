@@ -137,3 +137,28 @@ Each entry: what broke, why, and how it was fixed.
   | 5 | make this project nicer | yes | 1538 ms |
 
   Every Escape sent the prompt exactly as typed. 20 tests pass.
+
+## After launch: fixes from the video 19 test runs (Dec 17)
+
+Nine recorded test runs (3 prompts × Off, Rewrite, Ask) and a live re-check afterwards turned up four bugs. All fixed in 0.2.0; 26 tests pass.
+
+### Break 12: Rewrite sent a cut-off prompt
+- **What broke:** for `fix the srt`, the card showed a rewrite ending in `…`, and that cut-off text is what Claude got. Claude changed nothing and said the message was cut off.
+- **Why:** `capRewrite` kept rewrites to 3× the prompt (at least 120 characters) and cut the rest mid-sentence with `…`. For an 11-character prompt that's 120 characters. The card text is also what gets sent, so the cut reached Claude.
+- **Fix:** a rewrite is never cut mid-sentence. The limit is now 3× the prompt or 400 characters, a long rewrite is cut at its last full sentence, and one with no sentence to cut at stays whole. A `…` the model writes itself is removed, and the check now tells the model the rewrite is sent as written: no `…`, no placeholders.
+
+### Break 13: Rewrite guessed wrong on ambiguous prompts
+- **What broke:** `do the upload package` became "Build the package for the current project and publish it to the configured registry" (it meant a YouTube upload package). `fix the srt` became a timing fix, the one thing that was fine.
+- **Fix:** the check now tells the model to assume only what the prompt, files or last reply support, to keep an ambiguous word (package, deploy, release, upload) instead of picking a meaning, and never to add publishing, deploying, uploading, deleting or sending the prompt doesn't name. When that leaves no real rewrite (empty, or the same as the prompt), Rewrite mode asks its questions instead of showing a card that adds nothing.
+- **Live check:** `make the thumbnail script better` got a safe rewrite naming the one matching file. `fix the srt` and `do the upload package` got questions instead of guesses.
+
+### Break 14: Ask's later questions ignored earlier answers
+- **What broke:** all three questions were written before the first answer. After answering "YouTube upload package", question 2 still asked about the registry and PyPI.
+- **Fix:** after each answer, the mod asks the model again in the background, with the answers so far, and swaps in new versions of the questions still to come. Answered questions never change. If the call is slow, fails, or you've already answered on, nothing changes.
+- **Live check:** `do the upload package`, answered "the YouTube upload package…": question 2 went from "How will you know the upload succeeded? (Package shows in registry…)" to "How should I know the YouTube upload package is complete?" within a few seconds. For `fix the srt`, answered "strip the font tags and fix misheard Claude", question 2's options became "No font tags remain / Captions read correctly".
+- **Caught while checking it:** a typed answer came back into the prompt box after the drop, so the next answer was typed onto its end. The mod now clears the box after a typed answer, only if it still holds exactly that answer.
+
+### Break 15: `claude -p` prompts were held
+- **What broke:** with Ask First installed, `claude -p "<vague prompt>"` printed "Prompt dropped by a hook: Ask First is holding this prompt" and exited. Nobody can answer questions in a `-p` or SDK run.
+- **Fix:** non-interactive sessions are never held.
+

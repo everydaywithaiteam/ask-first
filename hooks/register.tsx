@@ -3,7 +3,9 @@ import type { EngineInterface, ModelCompleteRequest, ModelCompleteResult, Regist
 
 import type { Held } from '../types'
 import {
+  LABEL,
   SCHEMA,
+  adaptQuestions,
   SYSTEM,
   capRewrite,
   candidates,
@@ -46,7 +48,7 @@ const NOT_TYPED = new Set([
 ])
 
 // Settings and per-load values. Module variables start over on a reload, which is fine here.
-const cfg = { model: 'claude-haiku-5-5', limit: 6000, storePrompts: false, cwd: '' }
+const cfg = { model: 'claude-haiku-5-5', limit: 6000, storePrompts: false, cwd: '', interactive: true }
 let dataDir = ''
 // When the model was last called (ms). A warm-up while typing keeps the connection
 // ready for Enter; a cold one made checks miss the old 3-second limit (break 10).
@@ -220,6 +222,80 @@ async function answer($: $, job: Held, value: string | null) {
     return
   }
   await update($, held, cur => (cur?.id === job.id ? { ...cur, answers, index: next } : cur))
+  adaptLater($, job, answers, next)
+}
+
+/**
+ * After an answer, ask the model again for the questions still to come, so they
+ * build on what was just said (video 19: "do the upload package" → "YouTube", and
+ * the next question still asked about PyPI). Runs in the background within the
+ * time limit; if it's slow, fails, or the person has moved on, nothing changes.
+ */
+async function adaptRest($: $, job: Held, answers: (string | null)[], from: number) {
+  if (from >= job.questions.length) return
+  const answered = job.questions
+    .slice(0, from)
+    .map((q, i) => [q, answers[i]] as const)
+    .filter(([, a]) => a !== null && a !== undefined && a.trim() !== '')
+    .map(([q, a]) => `- ${LABEL[q.gap]} (${q.question}): ${a!.trim()}`)
+  if (answered.length === 0) return // only skips so far: nothing new to build on
+  let files: string[] = []
+  try {
+    files = candidates(job.original, await projectFiles($))
+  } catch {
+    files = []
+  }
+  const { result } = await askModel(
+    $,
+    {
+      model: cfg.model,
+      system: SYSTEM,
+      prompt: modelPrompt(job.original, 'ask', job.gaps, files, '', answered),
+      schema: SCHEMA as unknown as Record<string, unknown>,
+      effort: 'low',
+      maxTokens: 300,
+    },
+    cfg.limit,
+  )
+  const parsed = result.isAnswered ? parseAnswer(result.text) : null
+  if (!parsed || parsed.questions.length === 0) return
+  await update($, held, cur => {
+    if (cur?.id !== job.id || cur.index !== from) return cur // answered on, or sent
+    return { ...cur, questions: adaptQuestions(cur.questions, from, parsed.questions) }
+  })
+}
+
+/**
+ * A typed answer comes back into the prompt box after the drop, so the next
+ * answer would be typed onto its end (seen live in video 19). Clear it once the
+ * drop has put it back, only while the box still holds exactly that answer.
+ */
+function clearBoxLater($: $, text: string) {
+  try {
+    $.clock.after(150, async () => {
+      try {
+        const box = await $.prompt.read()
+        if (box.text.trim() === text.trim()) await $.prompt.fill({ text: '' })
+      } catch {
+        // leave the box alone
+      }
+    })
+  } catch {
+    // leave the box alone
+  }
+}
+
+/** Start adaptRest off the current dispatch; it can never break the prompt. */
+function adaptLater($: $, job: Held, answers: (string | null)[], from: number) {
+  try {
+    $.clock.after(0, () => {
+      void adaptRest($, job, answers, from).catch(err =>
+        $.ui.log(`Ask First: couldn't adapt the next question: ${String(err)}`, { to: 'debug' }),
+      )
+    })
+  } catch {
+    // keep the questions as they are
+  }
 }
 
 async function skipAll($: $, job: Held, why: string) {
@@ -235,6 +311,8 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     cfg.cwd = e.cwd
+    // `claude -p` and SDK runs have nobody to answer a question: never hold there.
+    cfg.interactive = e.isInteractive !== false
     await getMode($)
     await $.command.register({
       name: 'askfirst',
@@ -295,6 +373,7 @@ export const register: Register = (on, options) => {
     if (e.command || e.isMeta) return next(e)
     if (NOT_TYPED.has(e.origin.kind)) return next(e)
     if (e.turnId) return next(e) // typed while Claude is working: never hold
+    if (!cfg.interactive) return next(e)
 
     // After "Edit", the next prompt goes through once.
     if (await read($, passOnce)) {
@@ -348,6 +427,8 @@ export const register: Register = (on, options) => {
       await update($, held, cur =>
         cur?.id === job.id ? { ...cur, answers, index: job.index + 1 } : cur,
       )
+      adaptLater($, job, answers, job.index + 1)
+      clearBoxLater($, e.text)
       return {
         drop: `Ask First: got it${value === null ? ' (skipped)' : `: ${value}`}. Question ${job.index + 2} of ${job.questions.length} is above the prompt box.`,
       }
@@ -413,15 +494,19 @@ export const register: Register = (on, options) => {
       return next(e)
     }
     const rewrite = mode === 'rewrite' ? capRewrite(e.text, parsed.rewrite) : ''
-    if (mode === 'rewrite' && rewrite === '') {
-      await log($, { mode, gaps, outcome: 'failed' }, e.text)
-      return next(e)
+    // When the model won't guess (an empty rewrite, or one that only repeats the
+    // prompt), a rewrite card has nothing to offer: ask its questions instead.
+    const same = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+    const kind: 'ask' | 'rewrite' =
+      mode === 'rewrite' && rewrite !== '' && same(rewrite) !== same(e.text) ? 'rewrite' : 'ask'
+    if (mode === 'rewrite' && kind === 'ask') {
+      $.ui.log('Ask First: the rewrite added nothing, asking instead', { to: 'debug' })
     }
 
     const id = `${started}-${Math.random().toString(36).slice(2, 8)}`
     await update($, held, () => ({
       id,
-      kind: mode,
+      kind,
       original: e.text,
       gaps,
       questions,
@@ -432,9 +517,11 @@ export const register: Register = (on, options) => {
     }))
     return {
       drop:
-        mode === 'rewrite'
+        kind === 'rewrite'
           ? 'Ask First is holding this prompt. Type 1 to send the rewrite above, 2 to edit it, 3 to send yours.'
-          : 'Ask First is holding this prompt. Answer the question above: type 1-3 or your own words, then Enter.',
+          : mode === 'rewrite'
+            ? "Ask First couldn't rewrite this safely, so it's asking instead. Answer the question above: type 1-3 or your own words, then Enter."
+            : 'Ask First is holding this prompt. Answer the question above: type 1-3 or your own words, then Enter.',
     }
   }).catch(($, e, next) => next(e)) // never lose a prompt
 

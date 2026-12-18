@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { candidates, judge, preCheck, recap, signals, withAnswers } from './hooks/rules'
+import { adaptQuestions, candidates, capRewrite, judge, preCheck, recap, signals, withAnswers } from './hooks/rules'
 
 const SURFACES = ['terminal', 'desktop'] as const
 
@@ -40,8 +40,8 @@ function engine(on: any, reply: any = { isAnswered: true, text: MODEL_REPLY }, h
     sent.push(e.text)
     return { text: e.text }
   })
-  on('model.complete', () => ({
-    value: { usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }, model: 'claude-haiku-5-5', ...reply },
+  on('model.complete', (_: any, e: any) => ({
+    value: { usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }, model: 'claude-haiku-5-5', ...(typeof reply === 'function' ? reply(e) : reply) },
   }))
   on('ui.toast', (_: any, e: any) => {
     toasts.push(String(e.text))
@@ -56,6 +56,7 @@ function engine(on: any, reply: any = { isAnswered: true, text: MODEL_REPLY }, h
   })
   on('ui.log', () => ({ value: undefined }))
   on('clock.sleep', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
   on('session.messages', () => ({ value: history }))
   on('fs.list', () => ({ value: [] }))
   on('fs.exists', () => ({ value: false }))
@@ -128,6 +129,32 @@ test('rules: recap ranks gaps and names the top one', async () => {
     { gap: 'goal', pct: 50 },
   ])
   expect(r.top).toBe('You almost never say what done looks like.')
+})
+
+test('rules: a rewrite is never sent cut off (video 19 bug)', async () => {
+  const long =
+    'Fix the misheard words in the final SRT so every Claud and a cloud reads Claude, strip the font tags, and keep every cue timing exactly as it is in the file so the captions still line up'
+  expect(capRewrite('fix the srt', long)).toBe(long) // no sentence to cut at: whole
+  expect(capRewrite('fix the srt', long + '…')).toBe(long) // a model's own "…" goes
+  const twoSentences = 'A'.repeat(300) + '. ' + 'B'.repeat(300) + '.'
+  expect(capRewrite('fix the srt', twoSentences)).toBe('A'.repeat(300) + '.')
+  for (const out of [capRewrite('x', long), capRewrite('x', twoSentences)]) expect(out.endsWith('…')).toBe(false)
+})
+
+test('rules: later questions adapt, answered ones never change', async () => {
+  const qs = [
+    { gap: 'goal' as const, question: 'What kind of package?', options: ['npm', 'PyPI'] },
+    { gap: 'done' as const, question: 'Which registry?', options: ['npm', 'PyPI'] },
+    { gap: 'effort' as const, question: 'Quick or thorough?', options: ['Quick'] },
+  ]
+  const fresh = [
+    { gap: 'goal' as const, question: 'Changed goal?', options: ['x'] },
+    { gap: 'done' as const, question: 'What goes in the YouTube package?', options: ['Titles', 'Chapters'] },
+  ]
+  const out = adaptQuestions(qs, 1, fresh)
+  expect(out[0]).toEqual(qs[0])
+  expect(out[1].question).toBe('What goes in the YouTube package?')
+  expect(out[2]).toEqual(qs[2])
 })
 
 // ---------- the real hooks ----------
@@ -286,3 +313,58 @@ test('held text that comes back into the box is not part of the answer', async (
   await type($, 'make the thumbnail script better')
   expect((await type($, 'make the thumbnail script better2')).drop).toContain('Cleaner code')
 })
+
+for (const surface of SURFACES) {
+  test(`ask: the next question builds on the first answer (${surface})`, async ($, on) => {
+    const later = JSON.stringify({
+      hold: true,
+      gaps: ['done', 'effort'],
+      questions: [
+        { gap: 'done', question: 'Which three thumbnails should it render?', options: ['All in the folder', 'The v2 set'] },
+        { gap: 'effort', question: 'Quick pass or thorough?', options: ['Quick', 'Thorough'] },
+      ],
+      rewrite: '',
+    })
+    let calls = 0
+    const prompts: string[] = []
+    const { sent } = engine(on, (e: any) => {
+      calls++
+      prompts.push(String(e.prompt))
+      return { isAnswered: true, text: String(e.prompt).includes('Answers so far') ? later : MODEL_REPLY }
+    })
+    await $.session.start({ cwd: '/proj', surface, isInteractive: true })
+    await type($, 'make the thumbnail script better')
+    const ui = await $.ui.mount({ ...BAND, surface })
+    await ui.press({ key: 'af-opt-0-2' }) // Better titles
+    const adapt = prompts.filter(p => p.includes('Answers so far'))
+    expect(adapt.length).toBeGreaterThan(0)
+    expect(adapt[0]).toContain('Better titles')
+    expect((await ui.find({ type: 'Text', text: /Which three thumbnails/ }))?.text).toBeTruthy()
+    await ui.press({ key: 'af-opt-1-1' }) // The v2 set (from the adapted options)
+    await ui.press({ key: 'af-skip-2' })
+    expect(sent).toEqual([
+      'make the thumbnail script better\n\nAsk First answers:\n- Goal: Better titles\n- Done looks like: The v2 set',
+    ])
+    await ui.unmount()
+  })
+}
+
+test('claude -p and SDK runs are never held: nobody can answer', async ($, on) => {
+  const { sent } = engine(on)
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: false })
+  const r = await type($, 'make the thumbnail script better')
+  expect(r.drop).toBeUndefined()
+  expect(sent).toEqual(['make the thumbnail script better'])
+})
+
+test('rewrite: a rewrite that only repeats the prompt asks instead', async ($, on) => {
+  const same = JSON.stringify({ hold: true, gaps: ['goal'], questions: [{ gap: 'goal', question: 'What is wrong?', options: ['Timing'] }], rewrite: 'Fix the SRT.' })
+  const { sent } = engine(on, { isAnswered: true, text: same })
+  await $.session.start({ cwd: '/proj', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'askfirst', args: 'rewrite', origin: { kind: 'composer' } } as any)
+  const r = await type($, 'fix the srt')
+  expect(r.drop).toContain('asking instead')
+  await type($, 'the font tags')
+  expect(sent).toEqual(['fix the srt\n\nAsk First answers:\n- Goal: the font tags'])
+})
+

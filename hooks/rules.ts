@@ -133,7 +133,8 @@ Rules:
 - Each question: under 12 words, plain English, about THIS prompt.
 - Each question gets 2 or 3 short answer options (1-4 words each) that a developer would likely pick.
 - Never ask about effort alone; only add it as a last question when other gaps exist.
-- "rewrite": in rewrite mode only, the prompt rewritten to fill the gaps with sensible assumptions, in the developer's voice, at most 3x the original length; keep their words. In ask mode, "rewrite" is "".
+- "rewrite": in rewrite mode only, the prompt rewritten to fill the gaps with sensible assumptions, in the developer's voice, at most 3x the original length; keep their words. It is sent as written, so it must be complete: no "…", no placeholders, no unfinished sentence. Only assume what the prompt, project files or last message support; where a guess would be risky, leave that part in their words. When a word could mean very different things (package, deploy, release, upload), keep their word instead of picking a meaning, and never add publishing, deploying, uploading, deleting or sending that the prompt doesn't name. In ask mode, "rewrite" is "".
+- If "Answers so far" are given, the developer already answered those questions: ask only about the remaining gaps, build on those answers and never contradict them.
 - Be fast: no explanation, JSON only.
 Reply with JSON only: {"hold": boolean, "gaps": [...], "questions": [{"gap","question","options":[...]}], "rewrite": string}`
 
@@ -170,6 +171,7 @@ export function modelPrompt(
   ruleGaps: Gap[],
   files: string[],
   lastReply = '',
+  answered: string[] = [],
 ): string {
   const ctx =
     files.length === 0
@@ -185,6 +187,7 @@ export function modelPrompt(
     lastReply
       ? `Assistant's last message (end of it): ${JSON.stringify(lastReply)}`
       : 'No earlier messages: this starts the conversation.',
+    ...(answered.length ? [`Answers so far:\n${answered.join('\n')}`] : []),
   ].join('\n')
 }
 
@@ -267,13 +270,33 @@ export function decide(
   return { gaps: qs.map(q => q.gap), questions: qs }
 }
 
-/** Keep a rewrite to about 3x the original, but leave room for very short prompts. */
+/**
+ * Keep a rewrite short, but never cut one mid-sentence: the card text is what gets
+ * sent, and a rewrite ending in "…" reached Claude as a broken prompt (video 19 test).
+ * A long rewrite is cut at its last full sentence; with no sentence to cut at, it
+ * stays whole. A trailing "…" from the model itself is dropped.
+ */
 export function capRewrite(original: string, rewrite: string): string {
-  const max = Math.max(original.length * 3, 120)
-  if (rewrite.length <= max) return rewrite
-  const cut = rewrite.slice(0, max)
-  const stop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('.\n'))
-  return stop > max / 2 ? cut.slice(0, stop + 1) : cut.replace(/\s+\S*$/, '') + '…'
+  const text = rewrite.trim().replace(/\s*(…|\.\.\.)$/, '')
+  const max = Math.max(original.length * 3, 400)
+  if (text.length <= max) return text
+  const cut = text.slice(0, max)
+  const stop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('.\n'), cut.lastIndexOf('? '), cut.lastIndexOf('! '))
+  return stop > max / 2 ? cut.slice(0, stop + 1) : text
+}
+
+/**
+ * Swap the questions still to come for ones written after the earlier answers.
+ * Questions already answered never change; a gap the model no longer asks about
+ * keeps its first question.
+ */
+export function adaptQuestions(questions: Question[], from: number, fresh: Question[]): Question[] {
+  const done = new Set(questions.slice(0, from).map(q => q.gap))
+  return questions.map((q, i) => {
+    if (i < from) return q
+    const better = fresh.find(f => f.gap === q.gap && !done.has(f.gap) && f.question.trim() !== '')
+    return better ? { ...better, options: better.options.length ? better.options : q.options } : q
+  })
 }
 
 // ---------- Step 4: sending with answers ----------

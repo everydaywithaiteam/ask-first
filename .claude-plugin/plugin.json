@@ -1,6 +1,6 @@
 {
   "name": "ask-first",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Catches vague prompts and asks up to 3 quick questions before Claude guesses.",
   "author": { "name": "Everyday With AI" },
   "license": "MIT",
